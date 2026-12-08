@@ -30,6 +30,12 @@ reference only.
 | [TizenTube-Script-Changer](https://github.com/EdddySh/TizenTube-Script-Changer) | EdddySh | See upstream | APK modification automation in the same ecosystem. No code used. |
 | [tizentube-rebrander](https://github.com/xD33m/tizentube-rebrander) | xD33m | See upstream | Android TV client rebranding in the same ecosystem. No code used. |
 
+## Community contributions
+
+| Contribution | From | What we use |
+| --- | --- | --- |
+| `01.009.253` (`PPSA01650`) scan pattern | [@imloualvaro](https://github.com/imloualvaro) (issue #3) | The recovered prologue pattern for the YouTube `01.009.253` app build used on firmware 13.60. Re-derived and re-implemented in our scanner as exact, wildcarded and `endbr64` variants; no code or binaries from their build are distributed. |
+
 ## PS5 jailbreak ecosystem (not used as code)
 
 These projects are part of the Y2JB / PS5 payload ecosystem. They are credited

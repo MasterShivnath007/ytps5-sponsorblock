@@ -103,6 +103,14 @@ static bool g_resume_only = false;
 static bool g_monitor = false;
 static uint64_t g_state_addr = 0;
 static int g_attach_delay = 0;
+static bool g_dump_eboot = false;
+
+/* The locate build is the same injector with this default flipped, so a
+ * second ELF can be produced without dropping options.txt on the console. */
+#ifndef YTPS5_LOCATE_DEFAULT
+#define YTPS5_LOCATE_DEFAULT 0
+#endif
+static bool g_locate = YTPS5_LOCATE_DEFAULT ? true : false;
 
 static void load_options() {
   FILE *fp = fopen(LOG_DIR "/options.txt", "r");
@@ -119,6 +127,8 @@ static void load_options() {
     else if (strncmp(line, "no_jailbreak", 12) == 0) g_no_jailbreak = value != 0;
     else if (strncmp(line, "no_suspend", 10) == 0) g_no_suspend = value != 0;
     else if (strncmp(line, "delay", 5) == 0) g_attach_delay = value;
+    else if (strncmp(line, "dump_eboot", 10) == 0) g_dump_eboot = value != 0;
+    else if (strncmp(line, "locate", 6) == 0) g_locate = value != 0;
     else if (strncmp(line, "no_attach", 9) == 0) g_no_attach = value != 0;
     else if (strncmp(line, "proctest", 8) == 0) g_proctest = value != 0;
     else if (strncmp(line, "listtest", 8) == 0) g_listtest = value != 0;
@@ -384,11 +394,8 @@ static uint64_t find_html_execute(Hijacker *h, std::string &where) {
       "80 BF 10 05 00 00 00",
       "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC ?? ?? ?? ?? "
       "49 89 D5 48 8B 15 ?? ?? ?? ?? 48 8B 02 48 89 45 D0",
-      "48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 41 54 41 55 "
-      "41 56 41 57 48 81 EC",
       "F3 0F 1E FA 55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC "
       "?? ?? ?? ?? 49 89 D5",
-      "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 83 EC",
   };
 
   auto try_lib = [&](SharedLib *lib, bool verbose) -> uint64_t {
@@ -602,9 +609,24 @@ static int run_direct_hook(Hijacker *h, int pid, const char *title) {
   notifyf("ytps5: scanning for hook target");
 
   std::string where;
-  uint64_t target = find_html_execute(h, where);
+  uint64_t target = 0;
+  for (int attempt = 0; attempt < 4 && !target; ++attempt) {
+    target = find_html_execute(h, where);
+    if (target) break;
+    logf("direct: target not found (attempt %d/4)", attempt + 1);
+    if (attempt + 1 < 4) {
+      /* The app may still be loading its text. Resume, give it a second,
+       * and scan again instead of matching a generic wrong function. */
+      resume_app();
+      sleep(1);
+      if (!g_no_suspend) {
+        h->suspend();
+        suspended = true;
+      }
+    }
+  }
   if (!target) {
-    logf("direct: HTMLScriptExecute not found");
+    logf("direct: HTMLScriptExecute not found after retries");
     notifyf("ytps5: target not found");
     resume_app();
     return 2;
@@ -612,6 +634,17 @@ static int run_direct_hook(Hijacker *h, int pid, const char *title) {
   logf("direct: target=%p (%s)", (void *)target,
        where.empty() ? "unknown" : where.c_str());
   notifyf("ytps5: target 0x%llx", (unsigned long long)target);
+
+  {
+    uint8_t head[32] = {0};
+    if (h->read(target, head, sizeof(head))) {
+      logf("direct: prologue %02x %02x %02x %02x %02x %02x %02x %02x "
+           "%02x %02x %02x %02x %02x %02x %02x %02x",
+           head[0], head[1], head[2], head[3], head[4], head[5], head[6],
+           head[7], head[8], head[9], head[10], head[11], head[12],
+           head[13], head[14], head[15]);
+    }
+  }
 
   uint8_t head[32] = {0};
   if (!h->read(target, head, sizeof(head))) {
@@ -738,6 +771,51 @@ static int run_direct_hook(Hijacker *h, int pid, const char *title) {
        (void *)state_addr);
   notifyf("ytps5: hook installed");
   resume_app();
+
+  /* The app loads one page and then runs the scripts it was given. If nothing
+   * arrives in 12 s the address is almost certainly not the script entry
+   * point (a signature match on an app build we have not seen). Put the
+   * original prologue back so the user gets a plain unpatched app instead of
+   * a hook that never runs. `original`/`stolen` are the bytes read above. */
+  {
+    Ytps5Direct early{};
+    bool early_ok = false;
+    for (int i = 0; i < 12; ++i) {
+      sleep(1);
+      Ytps5Direct probe{};
+      if (!h->read(state_addr, &probe, sizeof(probe))) continue;
+      early = probe;
+      early_ok = true;
+      if (early.injected > 0) break;
+    }
+
+    if (early_ok && early.calls == 0 && early.injected == 0) {
+      int now_pid = -1;
+      int now_appid = -1;
+      char now_title[256] = {0};
+      bool same_pid = find_supported_app(now_pid, now_appid, now_title,
+                                         sizeof(now_title)) &&
+                      now_pid == pid;
+      if (!same_pid) {
+        logf("direct: app gone before revert check (pid=%d), not reverting",
+             pid);
+      } else {
+        logf("direct: no script executed, reverting patch at %p",
+             (void *)target);
+        if (!g_no_suspend) {
+          h->suspend();
+          suspended = true;
+        }
+        bool reverted = write_region(h, pid, "revert", target, original,
+                                     stolen, PROT_READ | PROT_WRITE |
+                                                 PROT_EXEC);
+        logf("direct: revert write ok=%d", reverted ? 1 : 0);
+        resume_app();
+        notifyf("ytps5: hook did not run - reverted");
+        return 0;
+      }
+    }
+  }
 
   int last_calls = -1;
   int last_injected = -1;
@@ -918,6 +996,21 @@ int main() {
   }
 
   int last_pid = -1;
+
+  /* If a supported app is already running when the payload starts, leave it
+   * alone. Suspending and resuming a live app to patch it is what turns into
+   * a crash dialog; only patch a launch that happens after this point. */
+  {
+    int run_pid = -1;
+    int run_appid = -1;
+    char run_title[256] = {0};
+    if (find_supported_app(run_pid, run_appid, run_title, sizeof(run_title))) {
+      logf("already running: %s pid=%d (left unpatched)", run_title, run_pid);
+      notifyf("ytps5: %s is already open - close it first", run_title);
+      last_pid = run_pid;
+    }
+  }
+
   for (;;) {
     int pid = -1;
     int appid = -1;
@@ -984,6 +1077,169 @@ int main() {
       continue;
     }
     notifyf("ytps5: attached");
+
+    if (g_dump_eboot) {
+      Hijacker *h = hijacker.get();
+      auto *eboot = h->getEboot();
+      auto *text = eboot ? eboot->getTextSection() : nullptr;
+      if (!text) {
+        logf("dump: no text section");
+        notifyf("ytps5: dump failed (no text section)");
+        return 1;
+      }
+      uintptr_t start = text->start();
+      size_t len = text->sectionLength();
+      logf("dump: eboot text %p len=0x%zx", (void *)start, len);
+      FILE *f = fopen(LOG_DIR "/eboot.bin", "wb");
+      if (!f) {
+        logf("dump: cannot open " LOG_DIR "/eboot.bin");
+        notifyf("ytps5: dump failed (file)");
+        return 1;
+      }
+      constexpr size_t kChunk = 1 << 20;
+      size_t written = 0;
+      for (size_t off = 0; off < len; off += kChunk) {
+        size_t n = len - off < kChunk ? len - off : kChunk;
+        auto buf = h->read(start + off, n);
+        if (!buf) {
+          logf("dump: read failed at 0x%zx", off);
+          break;
+        }
+        if (fwrite(buf.get(), 1, n, f) != n) {
+          logf("dump: write failed at 0x%zx", off);
+          break;
+        }
+        written += n;
+      }
+      fclose(f);
+      logf("dump: wrote %zu bytes to " LOG_DIR "/eboot.bin", written);
+      notifyf("ytps5: eboot dumped (%zu bytes)", written);
+      return 0;
+    }
+
+    /* Diagnostic build: report where the candidate script entries are in this
+     * app build. Reads only, no patching, so it is safe to run on a title we
+     * have never seen. */
+    if (g_locate) {
+      Hijacker *h = hijacker.get();
+      bool locate_suspended = false;
+      auto locate_resume = [&]() {
+        if (locate_suspended) {
+          h->resume();
+          locate_suspended = false;
+        }
+      };
+      if (!g_no_suspend) {
+        h->suspend();
+        locate_suspended = true;
+      }
+
+      auto *eboot = h->getEboot();
+      auto *text = eboot ? eboot->getTextSection() : nullptr;
+      if (!text) {
+        logf("locate: no text section");
+        notifyf("ytps5: locate failed (no text section)");
+        locate_resume();
+        return 1;
+      }
+      uintptr_t start = text->start();
+      size_t len = text->sectionLength();
+      if (len > 0x8000000ULL) len = 0x8000000ULL;
+      logf("locate: eboot text %p len=0x%zx", (void *)start, len);
+
+      FILE *f = fopen(LOG_DIR "/locate.txt", "w");
+      if (!f) {
+        logf("locate: cannot open " LOG_DIR "/locate.txt");
+        notifyf("ytps5: locate failed (file)");
+        locate_resume();
+        return 1;
+      }
+      fprintf(f, "ytps5 locate\n");
+      fprintf(f, "firmware sdk_version=0x%x app=%s pid=%d text_base=%p "
+                 "text_len=0x%zx\n",
+              sdk_version, title, pid, (void *)start, len);
+
+      static const struct {
+        const char *id;
+        const char *sig;
+      } kPatterns[] = {
+          {"L1",
+           "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC D8 00 00 00 "
+           "49 89 D5 48 8B 15 ?? ?? ?? ?? 48 8B 02 48 89 45 D0 "
+           "80 BF 10 05 00 00 00"},
+          {"L2",
+           "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC ?? ?? ?? ?? "
+           "49 89 D5 48 8B 15 ?? ?? ?? ?? 48 8B 02 48 89 45 D0"},
+          {"L3",
+           "55 48 89 E5 41 57 41 56 41 55 41 54 53 48 83 EC ?? ?? ?? ?? "
+           "49 89 D5 48 8B 15 ?? ?? ?? ?? 48 8B 02 48 89 45 D0"},
+          {"L4",
+           "F3 0F 1E FA 55 48 89 E5 41 57 41 56 41 55 41 54 53 48 81 EC "
+           "?? ?? ?? ?? 49 89 D5"},
+      };
+
+      constexpr size_t kChunk = 2 * 1024 * 1024;
+      constexpr size_t kOverlap = 256;
+      constexpr int kMaxPerPattern = 24;
+      constexpr size_t kMaxCandidates = 96;
+      size_t candidates = 0;
+
+      for (const auto &pat : kPatterns) {
+        int hits = 0;
+        bool cap_hit = false;
+        uintptr_t last_addr = 0;
+        for (size_t off = 0; off < len && hits < kMaxPerPattern && !cap_hit;
+             off += kChunk) {
+          size_t take = kChunk + kOverlap;
+          if (off + take > len) take = len - off;
+          if (take < 32) break;
+          auto data = h->read(start + off, take);
+          if (!data) {
+            logf("locate: read failed at %p", (void *)(start + off));
+            break;
+          }
+          size_t pos = 0;
+          while (pos + 32 < take) {
+            uint8_t *hit = scan_buffer(data.get() + pos, take - pos, pat.sig);
+            if (!hit) break;
+            pos = (size_t)(hit - data.get());
+            uintptr_t addr = start + off + pos;
+            ++pos; /* always make progress */
+            /* The 256-byte overlap rescans the tail of the previous chunk. */
+            if (addr == last_addr) continue;
+            last_addr = addr;
+
+            if (candidates >= kMaxCandidates) {
+              cap_hit = true;
+              break;
+            }
+
+            uint8_t prologue[256];
+            if (!h->read(addr, prologue, sizeof(prologue))) {
+              logf("locate: prologue read failed at %p", (void *)addr);
+              continue;
+            }
+            fprintf(f, "%s %p:", pat.id, (void *)addr);
+            for (size_t b = 0; b < sizeof(prologue); ++b) {
+              fprintf(f, " %02x", prologue[b]);
+            }
+            fputc('\n', f);
+            ++hits;
+            ++candidates;
+          }
+        }
+        fprintf(f, "%s hits=%d\n", pat.id, hits);
+        if (cap_hit) fprintf(f, "[cap reached]\n");
+      }
+
+      fflush(f);
+      fclose(f);
+      logf("locate: wrote %zu candidates to " LOG_DIR "/locate.txt",
+           candidates);
+      notifyf("ytps5: locate written (%zu candidates)", candidates);
+      locate_resume();
+      return 0;
+    }
 
     if (g_resume_only) {
       dbg::resume(pid);

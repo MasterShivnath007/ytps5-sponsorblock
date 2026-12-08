@@ -38,6 +38,11 @@ typedef struct Ytps5Direct {
   volatile uint64_t last_self;
   volatile uint64_t last_size;
   volatile uint64_t last_total;
+
+  /* Set after the payload has been injected once. The app executes several
+   * small scripts per session; prepending the payload to each of them would
+   * start multiple copies of it in the same page. */
+  volatile uint64_t payload_applied;
 } Ytps5Direct;
 
 #ifdef __cplusplus

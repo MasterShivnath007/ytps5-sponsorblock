@@ -50,6 +50,16 @@ void ytps5_html_hook(void *self, void *content, void *location,
     return;
   }
 
+  /* Only ever inject once. The app executes several small scripts per session
+   * and prepending the payload to each of them starts a second, third, ...
+   * copy of it in the same page. Each copy would re-hook JSON.parse, add its
+   * own listeners and run its own timers. */
+  if (st->payload_applied) {
+    st->skipped++;
+    real(self, content, location, is_external);
+    return;
+  }
+
   if (!user_pointer((uint64_t)content)) {
     st->skipped++;
     real(self, content, location, is_external);
@@ -112,6 +122,7 @@ void ytps5_html_hook(void *self, void *content, void *location,
   *(uint64_t *)(header + 0x18) = total;
   *(uint64_t *)(header + 0x20) = total;
 
+  st->payload_applied = 1;
   st->injected++;
   st->last_self = (uint64_t)self;
   st->last_size = size;

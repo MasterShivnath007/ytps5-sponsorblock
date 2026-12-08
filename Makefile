@@ -16,6 +16,9 @@ PS5_PAYLOAD_SDK ?= /opt/ps5-payload-sdk
 ETAHEN_DIR      ?= third_party/etahen
 LLVM_CONFIG     ?= llvm-config-18
 
+# 1 = build the locate-mode injector (writes locate.txt, never patches).
+YTPS5_LOCATE    ?= 0
+
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 CXX     := $(PS5_PAYLOAD_SDK)/bin/prospero-clang++
 OBJCOPY := $(PS5_PAYLOAD_SDK)/bin/prospero-objcopy
@@ -31,7 +34,8 @@ CXX_WARN := -Wall -Wextra -Wno-unused-parameter -Wno-format
 MODULE_CFLAGS := -O2 -fPIC -fno-stack-protector -fno-asynchronous-unwind-tables -fno-builtin $(C_WARN)
 MODULE_CXXFLAGS := -O2 -fPIC -fplt -fno-stack-protector -fno-asynchronous-unwind-tables \
                    -fno-exceptions -fno-rtti $(CXX_WARN)
-INJECTOR_CXXFLAGS := -O2 -fPIC -fno-exceptions -fno-rtti -std=c++20 $(CXX_WARN)
+INJECTOR_CXXFLAGS := -O2 -fPIC -fno-exceptions -fno-rtti -std=c++20 $(CXX_WARN) \
+                     -DYTPS5_LOCATE_DEFAULT=$(YTPS5_LOCATE)
 
 MODULE_LIBS := -lkernel
 INJECTOR_LIBS := -lkernel_sys -lSceLibcInternal -lSceSystemService -lSceNet \
@@ -62,6 +66,14 @@ injector/hook_blob.h: $(BUILD)/hook.bin scripts/gen_hook_blob.py
 
 $(BUILD):
 	@mkdir -p $(BUILD)/module $(BUILD)/injector
+
+# Toggling YTPS5_LOCATE must recompile the injector with the new default
+# instead of silently reusing objects built for the other mode.
+LOCATE_STAMP := $(BUILD)/locate-$(YTPS5_LOCATE).stamp
+
+$(LOCATE_STAMP): | $(BUILD)
+	@rm -f $(BUILD)/locate-*.stamp
+	@touch $@
 
 # ---------------------------------------------------------------------------
 # Raw hook blob (loaded into the app)
@@ -98,6 +110,7 @@ INJECTOR_OBJ := $(patsubst injector/%.cpp,$(BUILD)/injector/%.o,$(patsubst modul
 $(BUILD)/injector/%.o: injector/%.cpp common/ytps5_direct.h \
 		$(ETAHEN_DIR)/include/hijacker/hijacker.hpp \
 		module/payload_js.h injector/hook_blob.h injector/direct_hook_blob.h \
+		$(LOCATE_STAMP) \
 		| hook-blob direct-blob payload-header $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CXX) $(INJECTOR_CXXFLAGS) $(COMMON_INC) $(ETAHEN_INC) -c -o $@ $<

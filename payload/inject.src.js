@@ -26,8 +26,10 @@
   var origParse = JSON.parse;
 
   var AUTHOR_NAME = 'master_shivnath';
-  var CURRENT_VERSION = '1.2.0';
+  var CURRENT_VERSION = '1.3.0';
   var UPDATE_CHECK_URL = 'http://127.0.0.1:4040/update';
+  var CONFIG_URL = 'http://127.0.0.1:4040/config';
+  var SETCONFIG_URL = 'http://127.0.0.1:4040/setconfig';
   var REPO_URL = 'https://github.com/MasterShivnath007/ytps5-sponsorblock';
   var DONATE_URL = 'https://github.com/sponsors/MasterShivnath007';
   var DONATE_QR = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALkAAAC5AQAAAABc1qPxAAABpUlEQVR42uVYMXKEMAwUoXDpJ/gn8DFmYIaP4Z/4CZQUDMpqTbqky2yRUGjujmItabUrn/n3z2Z//8VhZqn6XZKfVq75xPfBtw/74fnFF+YVZ0iPrW5T9uZ+ro7fVODINz35tmtwb0h/iUIowdmAei4lVT34YUu5zMZmsxY8el4j8yfjY5X2vLP9rXgEJdv5PDa6zSAcCxEzqAF/Ik5gux/5xpz7VoRlz0Bz3xv1BQGsE5Z9K2Y4gQ3sObQODZBl7o35XgMC+LcICQdw53Qzc9SAWicsu1NeJ1AeASovA3/yZtD2PSBfi7lmncLtHlMWnUb3Q2OTcs6LoeLkGlQ+h8XojGVtoXCY7r5MIPMqlNdmpNl89syFcx6EC3ehqJL84jlPBzcoDF3iWVxpqQjs9N53OOUmM7LnjTV41VY351Q4iIzhBAiLkHDIPHDDWCA3Kah3aTeZgxrbTwBLHaQ73Au+wNBOadm9j5rzvoCkb/neDsIBfGTPhX5O8AjdYmKZEN/V3qsCaz82ncJ99bx1U48lOknllfnC1WBtFnIzS+f8H/4t8gmU1IERk7/eawAAAABJRU5ErkJggg==';
@@ -70,7 +72,8 @@
   var settingsConfig = {
     adBlock: true,
     sponsorBlock: true,
-    categories: CATEGORIES.slice()
+    categories: CATEGORIES.slice(),
+    checkUpdate: true
   };
 
   function settingsResolve(cmd) {
@@ -221,6 +224,13 @@
         secondaryIcon: settingsConfig.sponsorBlock ? 'CHECK_BOX' : 'CHECK_BOX_OUTLINE_BLANK' },
       [{ customAction: { action: 'YTPS5_TOGGLE_SB', parameters: [] } }]
     ));
+    rows.push(settingsButton(
+      { title: 'Check for updates on startup',
+        subtitle: settingsConfig.checkUpdate ? 'On' : 'Off' },
+      { icon: 'REFRESH',
+        secondaryIcon: settingsConfig.checkUpdate ? 'CHECK_BOX' : 'CHECK_BOX_OUTLINE_BLANK' },
+      [{ customAction: { action: 'YTPS5_TOGGLE_UPDATE', parameters: [] } }]
+    ));
     for (var i = 0; i < CATEGORIES.length; i++) {
       var name = CATEGORIES[i];
       var on = settingsConfig.categories.indexOf(name) >= 0;
@@ -270,6 +280,14 @@
       }
       showToast('ytps5',
                 'SponsorBlock ' + (settingsConfig.sponsorBlock ? 'On' : 'Off'));
+      showSettingsPanel(true);
+      return true;
+    }
+    if (action === 'YTPS5_TOGGLE_UPDATE') {
+      settingsConfig.checkUpdate = !settingsConfig.checkUpdate;
+      persistCheckUpdate();
+      showToast('ytps5',
+                'Update check ' + (settingsConfig.checkUpdate ? 'On' : 'Off'));
       showSettingsPanel(true);
       return true;
     }
@@ -342,7 +360,38 @@
     return false;
   }
 
+  function loadCheckUpdate() {
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.timeout = 5000;
+      xhr.onload = function () {
+        if (xhr.status !== 200) return;
+        try {
+          var data = origParse(xhr.responseText);
+          if (data && typeof data.check_update === 'boolean') {
+            settingsConfig.checkUpdate = data.check_update;
+          }
+        } catch (e) {}
+      };
+      xhr.onerror = function () {};
+      xhr.open('GET', CONFIG_URL, true);
+      xhr.send();
+    } catch (e) {}
+  }
+
+  function persistCheckUpdate() {
+    try {
+      var xhr = new XMLHttpRequest();
+      xhr.timeout = 5000;
+      xhr.onload = function () {};
+      xhr.onerror = function () {};
+      xhr.open('POST', SETCONFIG_URL, true);
+      xhr.send('check_update=' + (settingsConfig.checkUpdate ? '1' : '0'));
+    } catch (e) {}
+  }
+
   function checkForUpdate() {
+    if (settingsConfig.checkUpdate === false) return;
     try {
       var xhr = new XMLHttpRequest();
       xhr.timeout = 8000;
@@ -404,12 +453,21 @@
   /* Player-level ad fields plus feed/shelf ad renderers. */
   var AD_KEY_RE =
     /^(adSlotRenderer|promotedSparklesWebRenderer|compactPromotedItemRenderer|promotedVideoRenderer|tvPromotedVideoRenderer|inFeedAdRenderer|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoShelfRenderer|brandVideoSingletonRenderer|adSlot|playerAd|adPlacement|adBreak|adBreakHeartbeatParams|adSlots|adPlacements|playerAds)$/i;
+  /* Response keys that belong to comments / channel / subscribe UI. These
+   * must never be mistaken for ad renderers (they carry comment bodies,
+   * channel logos and subscribe buttons in the player). */
+  var AD_EXEMPT_RE =
+    /comment|commentThread|commentViewModel|entityBatchUpdate|frameworkUpdates|mutations|engagementPanel|subscribeButton|channelThumbnail|videoOwner|owner|avatar|videoPrimaryInfoRenderer|videoSecondaryInfoRenderer|playerHeaderRenderer|pageHeaderRenderer|slimOwner|thumbnail|promotedActions|transportControls/i;
   var AD_KEY_SUBSTR =
-    /(promoted|adslot|infeedad|displayad|bannerpromo|brandvideo|adrenderer|adbadge)/i;
+    /^(promoted|inFeedAd|displayAd|bannerPromo|brandVideo|adBadge)[A-Z]/;
   var SPONSOR_LABEL_RE =
-    /^(sponsored|ad|promoted|paid promotion|sponsored video)$/i;
+    /^(sponsored|promoted|paid promotion|sponsored video)$/i;
 
   function isAdKey(key) {
+    /* TV transport "promotedActions" holds the channel logo, Description and
+     * Subscribe actions - not ads. AD_KEY_SUBSTR's promoted[A-Z] would
+     * otherwise delete the whole row; exempt it at the key-delete site too. */
+    if (/^promotedActions(Renderer)?$/.test(key)) return false;
     return AD_KEY_RE.test(key) || AD_KEY_SUBSTR.test(key);
   }
 
@@ -428,49 +486,48 @@
     return '';
   }
 
-  function containsSponsoredText(node, depth) {
-    if (!node || depth > 2) return false;
-    if (typeof node === 'string') {
-      return /sponsored|paid promotion/i.test(node);
+  /* Returns the exact signal that fired, or ''. hasSponsorMarker is derived
+   * from this so the diagnostic can name why a container was removed without
+   * changing any of the booleans that drive pruning. */
+  function sponsorMarkerReason(obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    /* Comment/channel/subscribe payloads are UI, not ads. Their free-text
+     * fields must not be scanned for sponsor words. */
+    for (var key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+      if (AD_EXEMPT_RE.test(key)) return '';
     }
-    if (typeof node !== 'object') return false;
-    for (var key in node) {
-      if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
-      if (key === 'title' || key === 'headline') continue;
-      if (containsSponsoredText(node[key], depth + 1)) return true;
-    }
-    return false;
-  }
-
-  function hasSponsorMarker(obj) {
-    if (!obj || typeof obj !== 'object') return false;
     if (obj.promotedText &&
         SPONSOR_LABEL_RE.test(textOf(obj.promotedText).trim())) {
-      return true;
+      return 'promotedText';
     }
-    if (obj.isAd || obj.isPromoted || obj.adBadge) return true;
+    if (obj.isAd) return 'isAd';
+    if (obj.isPromoted) return 'isPromoted';
+    if (obj.adBadge) return 'adBadge';
 
-    var meta = obj.metadata || obj.metadataRows ||
-               obj.descriptionSnippet || obj.detailedMetadataSnippets;
-    if (meta && containsSponsoredText(meta, 0)) return true;
-
-    var badges = obj.badges || obj.badge || obj.ownerBadges;
+    /* An owner badge (e.g. a verified channel logo) is not an ad signal.
+     * Only a badge with an ad/sponsored style counts; free-text labels do not. */
+    var badges = obj.badges || obj.badge;
     if (badges) {
       var list = Array.isArray(badges) ? badges : [badges];
       for (var i = 0; i < list.length; i++) {
         var badge = list[i];
         if (!badge) continue;
         var inner = badge.metadataBadgeRenderer || badge;
-        var label = textOf(inner.label) || textOf(inner);
         var style = inner.style || '';
-        if (SPONSOR_LABEL_RE.test(String(label).trim())) return true;
-        if (/BADGE_STYLE_TYPE_AD/i.test(String(style))) return true;
+        if (/BADGE_STYLE_TYPE_(AD|SPONSORED)/i.test(String(style))) {
+          return 'badge:' + style;
+        }
       }
     }
-    return false;
+    return '';
   }
 
-  function pruneAds(node, depth, budget) {
+  function hasSponsorMarker(obj) {
+    return sponsorMarkerReason(obj) !== '';
+  }
+
+  function pruneAds(node, depth, budget, p) {
     if (!node || typeof node !== 'object' || depth > 14 ||
         budget.n++ > 150000) {
       return;
@@ -481,36 +538,48 @@
         var item = node[i];
         if (!item || typeof item !== 'object') continue;
 
-        var remove = false;
+        var itemProtected = p;
         if (!Array.isArray(item)) {
           for (var k in item) {
             if (Object.prototype.hasOwnProperty.call(item, k) &&
-                isAdKey(k)) {
-              remove = true;
+                AD_EXEMPT_RE.test(k)) {
+              itemProtected = true;
               break;
             }
           }
-          if (!remove && hasSponsorMarker(item)) remove = true;
+          if (!itemProtected) {
+            var remove = false;
+            for (var k2 in item) {
+              if (Object.prototype.hasOwnProperty.call(item, k2) &&
+                  isAdKey(k2)) {
+                remove = true;
+                break;
+              }
+            }
+            if (!remove && hasSponsorMarker(item)) remove = true;
+            if (remove) {
+              node.splice(i, 1);
+              continue;
+            }
+          }
         }
-
-        if (remove) {
-          node.splice(i, 1);
-          continue;
-        }
-        pruneAds(item, depth + 1, budget);
+        pruneAds(item, depth + 1, budget, itemProtected);
       }
       return;
     }
 
     for (var key in node) {
       if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
-      if (isAdKey(key)) {
+      /* frameworkUpdates carries comment mutations; never prune inside it. */
+      if (key === 'frameworkUpdates') continue;
+      var keyProtected = p || AD_EXEMPT_RE.test(key);
+      if (!keyProtected && isAdKey(key)) {
         delete node[key];
         continue;
       }
       var value = node[key];
       if (value && typeof value === 'object') {
-        pruneAds(value, depth + 1, budget);
+        pruneAds(value, depth + 1, budget, keyProtected);
       }
     }
   }
@@ -560,7 +629,9 @@
         /GoDaddy|Sponsored|promoted|adSlot|adPlacements/i.test(text)) {
       dumpRaw(text);
     }
-    var result = cleanResponse(origParse.apply(this, arguments));
+    var parsed = origParse.apply(this, arguments);
+    var result = parsed;
+    try { result = cleanResponse(parsed); } catch (e) { result = parsed; }
     if (typeof text === 'string' &&
         /premium|settingActionRenderer|settingsScreenRenderer/i.test(text)) {
       try { patchSettings(result); } catch (e) {}
@@ -850,6 +921,7 @@
 
   onVideoChange();
   attachVideo();
+  loadCheckUpdate();
 
   setTimeout(function () {
     showToast('Ad Block + SponsorBlock Enabled!', 'ytps5-sponsorblock');

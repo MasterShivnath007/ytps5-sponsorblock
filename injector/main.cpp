@@ -52,6 +52,7 @@ static FILE *g_log = nullptr;
 /* User-facing app selection. Safe default: the clean player only. */
 static std::string g_patch_title = "PPSA01652";
 static bool g_allow_y2jb = false;
+static bool g_check_update = true;
 static bool is_y2jb_title(const char *tid);
 
 extern "C" int sceKernelDebugOutText(int channel, const char *text);
@@ -179,7 +180,11 @@ static bool write_default_config() {
       "\n"
       "# 0 = refuse the Y2JB daily drivers (safe, default)\n"
       "# 1 = allow patching PPSA01650/PPSA01651\n"
-      "allow_y2jb=0\n",
+      "allow_y2jb=0\n"
+      "\n"
+      "# 1 = check for ytps5 updates on startup (default)\n"
+      "# 0 = never contact the update mirrors\n"
+      "check_update=1\n",
       fp);
   fclose(fp);
   return true;
@@ -227,6 +232,8 @@ static void load_config() {
       }
     } else if (key == "ALLOW_Y2JB") {
       g_allow_y2jb = parse_bool(val);
+    } else if (key == "CHECK_UPDATE") {
+      g_check_update = parse_bool(val);
     }
   }
   fclose(fp);
@@ -239,8 +246,9 @@ static void load_config() {
     g_patch_title = "PPSA01652";
   }
 
-  logf("config: patch_title=%s allow_y2jb=%d", g_patch_title.c_str(),
-       g_allow_y2jb ? 1 : 0);
+  logf("config: patch_title=%s allow_y2jb=%d check_update=%d",
+       g_patch_title.c_str(), g_allow_y2jb ? 1 : 0,
+       g_check_update ? 1 : 0);
 }
 
 extern "C" {

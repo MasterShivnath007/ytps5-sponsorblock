@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "url": "https://github.com/MasterShivnath007/ytps5-sponsorblock/releases/latest",
-  "notes": "Firmware 1.00-13.60 kernel layer; verified on 8.20 and 11.40"
+  "notes": "Comments, channel logo/Description/Subscribe restored; update-check toggle. Based on stable 1.2.0 native layer."
 }

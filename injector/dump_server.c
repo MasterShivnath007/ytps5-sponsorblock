@@ -10,6 +10,7 @@
  * when its direct SponsorBlock fetch is blocked by CSP.
  */
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -18,11 +19,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #define LOG_FILE "/data/ytps5-sponsorblock/dump.log"
 #define SRV_LOG "/data/ytps5-sponsorblock/proxy_server.log"
+#define CONFIG_FILE "/data/ytps5-sponsorblock/config.txt"
 #define MAX_BODY (4 * 1024 * 1024)
 
 static const char *UPDATE_URLS[] = {
@@ -63,6 +66,134 @@ static void write_dump(const char *body, int len) {
   fflush(fp);
   fsync(fileno(fp));
   fclose(fp);
+}
+
+/* check_update comes from the same config.txt the native injector reads.
+ * Absent, unreadable or malformed means "enabled", the historical default. */
+static int g_check_update = 1;
+
+static int config_key_matches(const char *line, const char *key,
+                              const char **value) {
+  const char *s = line;
+  while (*s == ' ' || *s == '\t') s++;
+  if (*s == '#' || *s == ';' || *s == '\n' || *s == '\r' || *s == 0) return 0;
+  const char *eq = strchr(s, '=');
+  if (!eq) return 0;
+  size_t klen = (size_t)(eq - s);
+  while (klen && (s[klen - 1] == ' ' || s[klen - 1] == '\t')) klen--;
+  if (klen != strlen(key)) return 0;
+  for (size_t i = 0; i < klen; i++) {
+    if (tolower((unsigned char)s[i]) != tolower((unsigned char)key[i]))
+      return 0;
+  }
+  *value = eq + 1;
+  return 1;
+}
+
+/* Returns 0, 1, or -1 when the token is not a recognized boolean. */
+static int parse_bool_str(const char *v) {
+  char buf[16];
+  size_t n = 0;
+  while (*v == ' ' || *v == '\t' || *v == '"' || *v == '\'') v++;
+  while (*v && *v != '\n' && *v != '\r' && *v != ' ' && *v != '\t' &&
+         *v != '"' && *v != '\'' && n + 1 < sizeof(buf)) {
+    buf[n++] = (char)tolower((unsigned char)*v++);
+  }
+  buf[n] = 0;
+  if (strcmp(buf, "1") == 0 || strcmp(buf, "true") == 0 ||
+      strcmp(buf, "yes") == 0 || strcmp(buf, "on") == 0) {
+    return 1;
+  }
+  if (strcmp(buf, "0") == 0 || strcmp(buf, "false") == 0 ||
+      strcmp(buf, "no") == 0 || strcmp(buf, "off") == 0) {
+    return 0;
+  }
+  return -1;
+}
+
+static int read_check_update(void) {
+  FILE *fp = fopen(CONFIG_FILE, "r");
+  if (!fp) return 1;
+  char line[256];
+  int value = 1;
+  while (fgets(line, sizeof(line), fp)) {
+    const char *v = NULL;
+    if (config_key_matches(line, "check_update", &v)) {
+      int parsed = parse_bool_str(v);
+      if (parsed >= 0) value = parsed;
+    }
+  }
+  fclose(fp);
+  return value;
+}
+
+/* Rewrite just the check_update line, preserving everything else. */
+static int write_check_update(int value) {
+  static char in[8192];
+  static char out[16384];
+  size_t inlen = 0;
+
+  mkdir("/data/ytps5-sponsorblock", 0777);
+  FILE *fp = fopen(CONFIG_FILE, "r");
+  int too_big = 0;
+  if (fp) {
+    inlen = fread(in, 1, sizeof(in) - 1, fp);
+    /* Refuse to rewrite a config that does not fit in the buffer. */
+    if (fgetc(fp) != EOF) too_big = 1;
+    fclose(fp);
+  }
+  if (too_big) {
+    logf_("setconfig: %s too large, not rewritten", CONFIG_FILE);
+    return 0;
+  }
+  in[inlen] = 0;
+
+  size_t olen = 0;
+  int seen = 0;
+  const char *p = in;
+  while (*p && olen + 64 < sizeof(out)) {
+    const char *nl = strchr(p, '\n');
+    size_t llen = nl ? (size_t)(nl - p) + 1 : strlen(p);
+    char tmp[256];
+    size_t copy = llen < sizeof(tmp) - 1 ? llen : sizeof(tmp) - 1;
+    memcpy(tmp, p, copy);
+    tmp[copy] = 0;
+    const char *v = NULL;
+    if (config_key_matches(tmp, "check_update", &v)) {
+      olen += (size_t)snprintf(out + olen, sizeof(out) - olen,
+                               "check_update=%d\n", value);
+      seen = 1;
+    } else {
+      memcpy(out + olen, p, llen);
+      olen += llen;
+    }
+    p += llen;
+  }
+
+  if (!seen) {
+    if (olen && out[olen - 1] != '\n') out[olen++] = '\n';
+    if (inlen == 0) {
+      olen += (size_t)snprintf(
+          out + olen, sizeof(out) - olen,
+          "# ytps5 config\n"
+          "patch_title=PPSA01652\n"
+          "allow_y2jb=0\n"
+          "check_update=%d\n",
+          value);
+    } else {
+      olen += (size_t)snprintf(out + olen, sizeof(out) - olen,
+                               "check_update=%d\n", value);
+    }
+  }
+  if (olen >= sizeof(out)) return 0;
+
+  fp = fopen(CONFIG_FILE, "wb");
+  if (!fp) return 0;
+  size_t wrote = fwrite(out, 1, olen, fp);
+  fflush(fp);
+  fsync(fileno(fp));
+  fclose(fp);
+  return wrote == olen;
 }
 
 static size_t curl_write(char *ptr, size_t size, size_t nmemb, void *ud) {
@@ -224,6 +355,8 @@ static void send_json(int c, const char *body, size_t len) {
 int main(void) {
   int ci = curl_global_init(CURL_GLOBAL_DEFAULT);
   logf_("curl_global_init=%d version=%s", ci, curl_version());
+  g_check_update = read_check_update();
+  logf_("check_update=%d", g_check_update);
 
   int s = socket(AF_INET, SOCK_STREAM, 0);
   if (s < 0) {
@@ -300,14 +433,56 @@ int main(void) {
         free(body);
       }
       send_json(c, "[]", 2);
+    } else if (strncmp(method, "POST", 4) == 0 &&
+               strcmp(path, "/setconfig") == 0) {
+      char *end = strstr(header, "\r\n\r\n");
+      int already = end ? (int)(n - (end + 4 - header)) : 0;
+      if (already < 0) already = 0;
+
+      char body[512];
+      int got = 0;
+      if (already > 0) {
+        if (already > length) already = length;
+        if (already > (int)sizeof(body) - 1) already = (int)sizeof(body) - 1;
+        memcpy(body, end + 4, (size_t)already);
+        got = already;
+      }
+      while (got < length && got < (int)sizeof(body) - 1) {
+        int r = recv(c, body + got, (size_t)(sizeof(body) - 1 - got), 0);
+        if (r <= 0) break;
+        got += r;
+      }
+      body[got] = 0;
+
+      const char *val = NULL;
+      int parsed = config_key_matches(body, "check_update", &val)
+                       ? parse_bool_str(val)
+                       : -1;
+      if (parsed >= 0) {
+        g_check_update = parsed;
+        int ok = write_check_update(g_check_update);
+        logf_("setconfig check_update=%d write=%d", g_check_update, ok);
+      } else {
+        logf_("setconfig ignored body=%s", body);
+      }
+      send_json(c, "{}", 2);
+    } else if (strcmp(path, "/config") == 0) {
+      const char *body = g_check_update ? "{\"check_update\":true}"
+                                        : "{\"check_update\":false}";
+      send_json(c, body, strlen(body));
     } else if (strcmp(path, "/update") == 0) {
-      Buffer out = {0, 0, 0};
-      fetch_update(&out);
-      if (!out.data) {
+      if (!g_check_update) {
+        logf_("update check disabled by config");
         send_json(c, "{}", 2);
       } else {
-        send_json(c, out.data, out.len);
-        if (out.owned) free(out.data);
+        Buffer out = {0, 0, 0};
+        fetch_update(&out);
+        if (!out.data) {
+          send_json(c, "{}", 2);
+        } else {
+          send_json(c, out.data, out.len);
+          if (out.owned) free(out.data);
+        }
       }
     } else if (is_video_id(path)) {
       Buffer out = {0, 0, 0};

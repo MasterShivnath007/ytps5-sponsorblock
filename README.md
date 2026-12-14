@@ -126,13 +126,16 @@ restart `ytps5.elf` so the injector re-reads it.
 - In-player ad objects removed before the UI renders them.
 - Feed and hero sponsored cards filtered out.
 - SponsorBlock segments fetched from the public API and skipped, with toasts.
+- In-player playback speed: compact +/− buttons in the transport bar next to
+  Like, with a focus label that shows the next step and updates live
+  (0.50×–2.00×).
 - Native **ytps5 Settings** panel:
   - Ad Block on/off
   - SponsorBlock on/off
   - SponsorBlock category toggles
-  - **Support master_shivnath** with a QR code and GitHub Sponsors link
-- Update check against `version.json`; a toast appears when a newer release
-  exists.
+  - **Support the project** with a QR code and GitHub Sponsors link
+- Sponsor QR in **ytps5 Settings → Support the project** — scan with your phone
+  to support the project.
 - The payload stays resident and **re-patches every app launch** until the
   console is rebooted.
 
@@ -142,26 +145,16 @@ Open the app's **Settings** → **ytps5 Settings**. The native panel includes:
 
 - Ad Block and SponsorBlock toggles.
 - Individual SponsorBlock category toggles.
-- **Support master_shivnath** → QR code and GitHub Sponsors.
+- **Support the project** → QR code and GitHub Sponsors link.
 
 Preferences are currently per-session. A native persisted config is on the
 roadmap for the next update.
 
 ## Updates
 
-`version.json` on the `main` branch is the update source:
-
-```json
-{
-  "version": "1.1.0",
-  "url": "https://github.com/MasterShivnath007/ytps5-sponsorblock/releases/latest",
-  "notes": "Per-app selection via /data/ytps5-sponsorblock/config.txt"
-}
-```
-
-The local proxy fetches it, compares it with the payload's `CURRENT_VERSION`,
-and shows a toast if a newer version is available. To publish a release, bump
-`version.json` and attach the new `ytps5.elf` to a GitHub Release.
+The startup update check was removed in 1.4.0 — the payload makes no network
+call at boot. `version.json` remains as release metadata, and new releases are
+announced on GitHub and Discord.
 
 ## Troubleshooting
 
@@ -182,8 +175,6 @@ Common issues:
   clean app.
 - **Wrong app patched or nothing patched:** check `config.txt`; the injector
   waits for the exact `patch_title`. Restart `ytps5.elf` after editing it.
-- **Update toast never appears:** `version.json` is fetched from `main`; make
-  sure it is present and the console has network access.
 
 When opening an issue, attach the three logs above and the exact app title ID
 and version.

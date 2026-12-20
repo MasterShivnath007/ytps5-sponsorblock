@@ -50,15 +50,10 @@ void ytps5_html_hook(void *self, void *content, void *location,
     return;
   }
 
-  /* Only ever inject once. The app executes several small scripts per session
-   * and prepending the payload to each of them starts a second, third, ...
-   * copy of it in the same page. Each copy would re-hook JSON.parse, add its
-   * own listeners and run its own timers. */
-  if (st->payload_applied) {
-    st->skipped++;
-    real(self, content, location, is_external);
-    return;
-  }
+  /* Inject into every eligible script, like the original 1.0.0 build. The
+   * payload's own window.__YTPS5_SPONSORBLOCK_LOADED__ guard prevents a second
+   * run per realm, so covering multiple script contexts is safe - and it is
+   * what actually gets JSON.parse hooked in the context that parses ads. */
 
   if (!user_pointer((uint64_t)content)) {
     st->skipped++;
@@ -66,17 +61,20 @@ void ytps5_html_hook(void *self, void *content, void *location,
     return;
   }
 
-  /* Sony's std::string layout in this Cobalt build (0x28 bytes):
-   *   +0x00 : allocator / flag (opaque, copied as-is)
-   *   +0x08 : data pointer, or inline buffer when capacity <= 0xf
-   *   +0x18 : size
-   *   +0x20 : capacity
-   */
-  uint64_t size = *(const uint64_t *)((const char *)content + 0x18);
-  uint64_t capacity = *(const uint64_t *)((const char *)content + 0x20);
-  uint64_t data = capacity > 0xf
-                      ? *(const uint64_t *)((const char *)content + 0x08)
-                      : (uint64_t)content + 0x08;
+  /* This Cobalt build uses the libc++ std::string layout (little-endian):
+   *   long  : +0x00 cap (LSB = long flag), +0x08 size, +0x10 data pointer
+   *   short : low byte of +0x00 = (size << 1), data inline at +0x01
+   * Confirmed on-device: +0x00 = 0x681 (long), +0x08 = 1652 = script size. */
+  uint64_t raw_cap = *(const uint64_t *)((const char *)content + 0x00);
+  uint64_t size;
+  uint64_t data;
+  if (raw_cap & 1ULL) {
+    size = *(const uint64_t *)((const char *)content + 0x08);
+    data = *(const uint64_t *)((const char *)content + 0x10);
+  } else {
+    size = (uint64_t)(((const unsigned char *)content)[0] >> 1);
+    data = (uint64_t)content + 1;
+  }
 
   /* Large bundles (the ~1 MB main page) are already covered by the payload
    * installed from the earlier small bootstrap scripts. Rewriting them hits a
@@ -118,11 +116,10 @@ void ytps5_html_hook(void *self, void *content, void *location,
   buffer[total] = '\0';
 
   copy_bytes(header, content, 0x28);
-  *(uint64_t *)(header + 0x08) = (uint64_t)buffer;
-  *(uint64_t *)(header + 0x18) = total;
-  *(uint64_t *)(header + 0x20) = total;
+  *(uint64_t *)(header + 0x00) = total | 1ULL;      /* cap, keep libc++ long flag */
+  *(uint64_t *)(header + 0x08) = total;              /* size */
+  *(uint64_t *)(header + 0x10) = (uint64_t)buffer;   /* data pointer */
 
-  st->payload_applied = 1;
   st->injected++;
   st->last_self = (uint64_t)self;
   st->last_size = size;

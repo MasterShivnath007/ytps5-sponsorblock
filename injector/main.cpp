@@ -1002,6 +1002,7 @@ int main() {
   }
 
   int last_pid = -1;
+  bool announced_wait = false;
 
   /* If a supported app is already running when the payload starts, leave it
    * alone. Suspending and resuming a live app to patch it is what turns into
@@ -1021,13 +1022,16 @@ int main() {
     int pid = -1;
     int appid = -1;
     char title[256] = {0};
-    notifyf("ytps5: waiting for %s",
-            g_patch_title == "AUTO" ? "a PPSA0165x app"
-                                    : g_patch_title.c_str());
+    if (!announced_wait) {
+      notifyf("ytps5: waiting for %s",
+              g_patch_title == "AUTO" ? "a PPSA0165x app"
+                                      : g_patch_title.c_str());
+      announced_wait = true;
+    }
 
     for (int attempt = 0; ; ++attempt) {
       if (find_supported_app(pid, appid, title, sizeof(title))) break;
-      if (attempt == 0 || (attempt % 30) == 0) {
+      if (attempt == 0) {
         logf("waiting for app (appid=%d title=%s)", appid,
              title[0] ? title : "none");
       }
@@ -1035,7 +1039,12 @@ int main() {
       pid = -1;
     }
 
+    if (pid == last_pid) {
+      sleep(2);
+      continue;
+    }
     logf("found title=%s appid=%d pid=%d", title, appid, pid);
+    announced_wait = false;
     if (is_y2jb_title(title) && !g_allow_y2jb) {
       logf("refusing Y2JB title %s (allow_y2jb=0)", title);
       notifyf("ytps5: %s is a Y2JB app - NOT patching", title);
